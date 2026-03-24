@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>海洋跳跃</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background: #1a3a52;
+            font-family: 'Courier New', monospace;
+            overflow: hidden;
+            touch-action: none;
+        }
+        #gameContainer {
+            position: relative;
+            width: 100%;
+            max-width: 480px;
+            aspect-ratio: 3/4;
+            background: #4a90a4;
+            border: 4px solid #2d5a6b;
+            box-shadow: 0 0 30px rgba(74, 144, 164, 0.5);
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            image-rendering: pixelated;
+            image-rendering: crisp-edges;
+        }
+        #startScreen, #gameOverModal {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            background: linear-gradient(180deg, #5ab8d4 0%, #4a90a4 50%, #3a7a8f 100%);
+            z-index: 10;
+        }
+        #gameOverModal { display: none; background: rgba(26, 58, 82, 0.95); z-index: 20; }
+        #gameOverModal.show { display: flex; }
+        h1 { color: #fff; font-size: 2.5rem; text-shadow: 4px 4px 0 #2d5a6b; margin-bottom: 20px; letter-spacing: 4px; }
+        h2 { color: #ff8a8a; font-size: 2rem; text-shadow: 3px 3px 0 #802020; margin-bottom: 20px; }
+        .pixel-character { width: 64px; height: 64px; margin-bottom: 30px; image-rendering: pixelated; }
+        button {
+            padding: 15px 40px;
+            font-size: 1.5rem;
+            color: #fff;
+            background: #4a9aaa;
+            border: 4px solid #3a8a9a;
+            cursor: pointer;
+            font-family: 'Courier New', monospace;
+            font-weight: bold;
+            letter-spacing: 2px;
+            box-shadow: 0 4px 0 #2a7a8a;
+        }
+        button:active { transform: translateY(2px); box-shadow: 0 2px 0 #2a7a8a; }
+        .instructions { color: #d0f0f5; margin-top: 30px; font-size: 0.9rem; text-align: center; text-shadow: 1px 1px 2px rgba(0,0,0,0.3); }
+        .score-display { background: #3a7a8a; border: 4px solid #2a6a7a; padding: 20px 40px; margin-bottom: 20px; text-align: center; }
+        .score-label { color: #a8d8e8; font-size: 0.9rem; }
+        .score-value { color: #fff; font-size: 2rem; font-weight: bold; text-shadow: 2px 2px 0 #2a6a7a; }
+        .best-score { color: #ffd700; font-size: 1rem; margin-top: 10px; }
+        #distanceDisplay {
+            position: absolute;
+            top: 15px; right: 15px;
+            background: rgba(58, 122, 138, 0.9);
+            border: 3px solid #fff;
+            padding: 8px 15px;
+            color: #fff;
+            font-size: 1.2rem;
+            font-weight: bold;
+            z-index: 5;
+            display: none;
+            text-shadow: 2px 2px 0 #2a6a7a;
+            font-family: 'Courier New', monospace;
+        }
+        #distanceDisplay.show { display: block; }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <canvas id="gameCanvas"></canvas>
+        <div id="distanceDisplay">001</div>
+        <div id="startScreen">
+            <h1>海洋跳跃</h1>
+            <img id="previewCharacter" class="pixel-character" src="character/siren.png" alt="角色" onerror="this.style.display='none'">
+            <button id="startBtn">开始游戏</button>
+            <div class="instructions">点击屏幕或按空格键跳跃<br>躲避海底遗迹</div>
+        </div>
+        <div id="gameOverModal">
+            <h2>游戏结束</h2>
+            <div class="score-display">
+                <div class="score-label">本次距离</div>
+                <div class="score-value" id="finalScore">0</div>
+                <div class="best-score" id="bestScore">最佳: 0</div>
+            </div>
+            <button id="restartBtn">重新开始</button>
+        </div>
+    </div>
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const startScreen = document.getElementById('startScreen');
+        const gameOverModal = document.getElementById('gameOverModal');
+        const distanceDisplay = document.getElementById('distanceDisplay');
+        const finalScoreEl = document.getElementById('finalScore');
+        const bestScoreEl = document.getElementById('bestScore');
+        
+        // 设置画布尺寸
+        const GAME_WIDTH = 400, GAME_HEIGHT = 600;
+        canvas.width = GAME_WIDTH;
+        canvas.height = GAME_HEIGHT;
+        
+        // 游戏配置
+        const GRAVITY = 0.5, JUMP_FORCE = -9, GAME_SPEED = 3;
+        const SPAWN_MIN = 140, OBSTACLE_WIDTH = 70;
+        const GAP_INITIAL = 200, GAP_MIN = 150;
+        
+        // 游戏状态
+        let gameState = 'start';
+        let distance = 0, bestDistance = localStorage.getItem('oceanJump_best') || 0;
+        let spawnTimer = 0, spawnInterval = 200, currentGap = GAP_INITIAL;
+        let obstacles = [], bubbles = [], fishes = [];
+        
+        // 加载角色图片并处理白色背景
+        const characterImg = new Image();
+        characterImg.crossOrigin = 'anonymous';
+        characterImg.src = 'character/siren.png';
+        
+        let processedCharacterImg = null;
+        let characterLoaded = false;
+        characterImg.onload = function() {
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = characterImg.width;
+            tempCanvas.height = characterImg.height;
+            const tempCtx = tempCanvas.getContext('2d');
+            tempCtx.drawImage(characterImg, 0, 0);
+            
+            const imageData = tempCtx.getImageData(0, 0, tempCanvas.width, tempCanvas.height);
+            const data = imageData.data;
+            
+            for (let i = 0; i < data.length; i += 4) {
+                const r = data[i], g = data[i + 1], b = data[i + 2];
+                if (r > 230 && g > 230 && b > 230) {
+                    data[i + 3] = 0;
+                }
+            }
+            
+            tempCtx.putImageData(imageData, 0, 0);
+            processedCharacterImg = tempCanvas;
+            characterLoaded = true;
+        };
+        
+        // 玩家对象
+        const player = {
+            x: 100, y: GAME_HEIGHT / 2,
+            width: 40, height: 40,
+            velocity: 0,
+            rotation: 0,
+            haloAngle: 0,
+            swimAngle: 0,
+            scaleY: 1,
+            trailTimer: 0,
+            reset() {
+                this.y = GAME_HEIGHT / 2;
+                this.velocity = 0;
+                this.rotation = 0;
+                this.haloAngle = 0;
+                this.swimAngle = 0;
+                this.scaleY = 1;
+                this.trailTimer = 0;
+            },
+            jump() {
+                this.velocity = JUMP_FORCE;
+                // 跳跃时身体压缩
+                this.scaleY = 0.8;
+            },
+            update() {
+                this.velocity += GRAVITY;
+                this.y += this.velocity;
+                this.rotation = Math.min(Math.max(this.velocity * 2, -25), 25);
+                this.haloAngle += 0.05;
+                this.swimAngle += 0.15;
+                this.trailTimer++;
+                
+                // 身体缩放恢复
+                this.scaleY += (1 - this.scaleY) * 0.1;
+                
+                // 生成尾迹气泡
+                if (this.trailTimer % 8 === 0) {
+                    trailBubbles.push(new TrailBubble(this.x, this.y + this.height/2));
+                }
+                
+                if (this.y < 0) { this.y = 0; this.velocity = 0; }
+                if (this.y + this.height > GAME_HEIGHT) gameOver();
+            },
+            draw() {
+                ctx.save();
+                ctx.translate(this.x + this.width/2, this.y + this.height/2);
+                
+                // 绘制光环
+                ctx.save();
+                ctx.rotate(this.haloAngle);
+                ctx.strokeStyle = 'rgba(255, 215, 0, 0.6)';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.arc(0, 0, this.width * 0.7, 0, Math.PI * 2);
+                ctx.stroke();
+                for (let i = 0; i < 4; i++) {
+                    ctx.save();
+                    ctx.rotate((Math.PI / 2) * i + this.haloAngle);
+                    ctx.fillStyle = 'rgba(255, 215, 0, 0.8)';
+                    ctx.fillRect(this.width * 0.6, -3, 8, 6);
+                    ctx.restore();
+                }
+                ctx.restore();
+                
+                ctx.rotate(this.rotation * Math.PI / 180);
+                
+                // 游泳摆动效果
+                const swimOffset = Math.sin(this.swimAngle) * 3;
+                ctx.translate(swimOffset, 0);
+                
+                // 身体缩放（上下摆动时的挤压拉伸）
+                const scaleX = 1 + (1 - this.scaleY) * 0.5;
+                ctx.scale(scaleX, this.scaleY);
+                
+                // 绘制角色
+                if (processedCharacterImg) {
+                    ctx.drawImage(processedCharacterImg, -this.width/2, -this.height/2, this.width, this.height);
+                } else if (characterImg.complete && characterImg.naturalWidth) {
+                    ctx.drawImage(characterImg, -this.width/2, -this.height/2, this.width, this.height);
+                } else {
+                    // 备用：绘制简单像素角色
+                    ctx.fillStyle = '#4a9aaa';
+                    ctx.fillRect(-this.width/2, -this.height/2 + 10, this.width, this.height - 10);
+                    ctx.fillStyle = '#f5d0c5';
+                    ctx.fillRect(-this.width/2, -this.height/2, this.width, 20);
+                    ctx.fillStyle = '#2a3a5a';
+                    ctx.fillRect(-this.width/2 + 5, -this.height/2 + 5, 8, 8);
+                }
+                ctx.restore();
+            }
+        };
+        
+        // 尾迹气泡类
+        let trailBubbles = [];
+        class TrailBubble {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.size = 2 + Math.random() * 3;
+                this.speedX = -1 - Math.random() * 1;
+                this.speedY = -0.5 + Math.random() * 1;
+                this.life = 1;
+                this.decay = 0.02 + Math.random() * 0.02;
+            }
+            update() {
+                this.x += this.speedX;
+                this.y += this.speedY;
+                this.life -= this.decay;
+            }
+            draw() {
+                ctx.fillStyle = `rgba(180, 230, 255, ${this.life * 0.6})`;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+        
+        // 海底遗迹障碍物
+        class Obstacle {
+            constructor() {
+                this.x = GAME_WIDTH;
+                this.width = OBSTACLE_WIDTH;
+                this.gap = currentGap;
+                this.gapY = 80 + Math.random() * (GAME_HEIGHT - this.gap - 160);
+                this.pattern = Math.floor(Math.random() * 3);
+            }
+            update() {
+                this.x -= GAME_SPEED;
+            }
+            draw() {
+                const stoneColor = '#5a6b7a';
+                const darkStone = '#3a4a5a';
+                const lightStone = '#7a8b9a';
+                const mossColor = '#4a7a5a';
+                
+                // 上方遗迹
+                this.drawRuin(this.x, 0, this.width, this.gapY, stoneColor, darkStone, lightStone, mossColor, true);
+                // 下方遗迹
+                this.drawRuin(this.x, this.gapY + this.gap, this.width, GAME_HEIGHT - this.gapY - this.gap, stoneColor, darkStone, lightStone, mossColor, false);
+            }
+            drawRuin(x, y, w, h, mainColor, darkColor, lightColor, mossColor, isTop) {
+                // 主体
+                ctx.fillStyle = mainColor;
+                ctx.fillRect(x, y, w, h);
+                
+                // 石块纹理
+                ctx.fillStyle = darkColor;
+                const stoneHeight = 10;
+                const stoneWidth = 14;
+                for (let sy = y + 6; sy < y + h - 6; sy += stoneHeight) {
+                    const offset = (Math.floor(sy / stoneHeight) % 2) * (stoneWidth / 2);
+                    for (let sx = x + 3 + offset; sx < x + w - 3; sx += stoneWidth) {
+                        if (sx + stoneWidth - 2 <= x + w - 3) {
+                            ctx.fillRect(sx, sy, stoneWidth - 2, stoneHeight - 2);
+                        }
+                    }
+                }
+                
+                // 边框
+                ctx.fillStyle = lightColor;
+                ctx.fillRect(x, y, w, 4);
+                ctx.fillRect(x, y + h - 4, w, 4);
+                ctx.fillRect(x, y, 3, h);
+                ctx.fillRect(x + w - 3, y, 3, h);
+                
+                // 破损边缘效果
+                ctx.fillStyle = '#2a3a4a';
+                if (isTop) {
+                    // 上方遗迹底部破损
+                    for (let i = 0; i < w; i += 12) {
+                        if (Math.random() > 0.5) {
+                            ctx.fillRect(x + i, y + h - 8, 8, 8);
+                        }
+                    }
+                } else {
+                    // 下方遗迹顶部破损
+                    for (let i = 0; i < w; i += 12) {
+                        if (Math.random() > 0.5) {
+                            ctx.fillRect(x + i, y, 8, 8);
+                        }
+                    }
+                }
+                
+                // 青苔装饰
+                ctx.fillStyle = mossColor;
+                for (let i = 0; i < 3; i++) {
+                    const mossX = x + 5 + Math.random() * (w - 15);
+                    const mossY = y + (isTop ? h - 15 : 5) + Math.random() * 10;
+                    ctx.fillRect(mossX, mossY, 6, 4);
+                    ctx.fillRect(mossX + 2, mossY - 3, 4, 3);
+                }
+                
+                // 小窗口/裂缝
+                ctx.fillStyle = '#1a2a3a';
+                if (h > 50) {
+                    const winY = y + (isTop ? h - 30 : 15);
+                    ctx.fillRect(x + w/2 - 4, winY, 8, 12);
+                }
+            }
+            checkCollision(p) {
+                if (p.x + p.width > this.x + 3 && p.x < this.x + this.width - 3) {
+                    if (p.y < this.gapY - 4 || p.y + p.height > this.gapY + this.gap + 4) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+        
+        // 气泡类
+        class Bubble {
+            constructor() {
+                this.reset();
+                this.y = Math.random() * GAME_HEIGHT;
+            }
+            reset() {
+                this.x = GAME_WIDTH + 10 + Math.random() * 50;
+                this.y = GAME_HEIGHT + 10;
+                this.size = 3 + Math.random() * 5;
+                this.speed = 1 + Math.random() * 2;
+                this.wobble = Math.random() * Math.PI * 2;
+                this.opacity = 0.3 + Math.random() * 0.4;
+            }
+            update() {
+                this.y -= this.speed;
+                this.wobble += 0.05;
+                this.x += Math.sin(this.wobble) * 0.5;
+                if (this.y < -10) this.reset();
+            }
+            draw() {
+                ctx.fillStyle = `rgba(180, 230, 255, ${this.opacity})`;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                ctx.fill();
+                // 高光
+                ctx.fillStyle = `rgba(255, 255, 255, ${this.opacity * 0.8})`;
+                ctx.beginPath();
+                ctx.arc(this.x - this.size * 0.3, this.y - this.size * 0.3, this.size * 0.3, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+        
+        // 鱼类
+        class Fish {
+            constructor() {
+                this.reset();
+                this.x = Math.random() * GAME_WIDTH;
+            }
+            reset() {
+                this.x = GAME_WIDTH + 30 + Math.random() * 100;
+                this.y = 50 + Math.random() * (GAME_HEIGHT - 100);
+                this.size = 12 + Math.random() * 8;
+                this.speed = 1.5 + Math.random() * 1.5;
+                this.type = Math.floor(Math.random() * 3);
+                this.colors = [
+                    ['#ff8a8a', '#ff6b6b'],
+                    ['#ffd78a', '#ffc44d'],
+                    ['#8aff9a', '#6be67f'],
+                    ['#8ad4ff', '#4db8ff'],
+                    ['#ffa8d4', '#ff85c0']
+                ][Math.floor(Math.random() * 5)];
+            }
+            update() {
+                this.x -= this.speed;
+                this.y += Math.sin(this.x * 0.02) * 0.3;
+                if (this.x < -50) this.reset();
+            }
+            draw() {
+                const bodyColor = this.colors[0];
+                const finColor = this.colors[1];
+                
+                ctx.fillStyle = bodyColor;
+                if (this.type === 0) {
+                    // 小鱼
+                    ctx.fillRect(this.x, this.y, this.size, this.size * 0.5);
+                    ctx.fillStyle = finColor;
+                    ctx.fillRect(this.x - this.size * 0.3, this.y + this.size * 0.1, this.size * 0.3, this.size * 0.3);
+                    ctx.fillStyle = '#fff';
+                    ctx.fillRect(this.x + this.size * 0.7, this.y + this.size * 0.1, this.size * 0.15, this.size * 0.15);
+                } else if (this.type === 1) {
+                    // 中鱼
+                    ctx.fillStyle = bodyColor;
+                    ctx.fillRect(this.x, this.y, this.size * 1.3, this.size * 0.6);
+                    ctx.fillStyle = finColor;
+                    ctx.fillRect(this.x - this.size * 0.4, this.y + this.size * 0.15, this.size * 0.4, this.size * 0.3);
+                    ctx.fillStyle = '#fff';
+                    ctx.fillRect(this.x + this.size * 0.9, this.y + this.size * 0.15, this.size * 0.2, this.size * 0.2);
+                    ctx.fillStyle = '#333';
+                    ctx.fillRect(this.x + this.size, this.y + this.size * 0.2, this.size * 0.08, this.size * 0.08);
+                } else {
+                    // 鱼群
+                    ctx.fillStyle = bodyColor;
+                    for (let i = 0; i < 3; i++) {
+                        const offsetY = (i - 1) * this.size * 0.35;
+                        ctx.fillRect(this.x + i * this.size * 0.5, this.y + offsetY, this.size * 0.6, this.size * 0.35);
+                    }
+                }
+            }
+        }
+        
+        // 绘制背景
+        function drawBackground() {
+            // 海洋渐变
+            const gradient = ctx.createLinearGradient(0, 0, 0, GAME_HEIGHT);
+            gradient.addColorStop(0, '#5ab8d4');
+            gradient.addColorStop(0.4, '#4a90a4');
+            gradient.addColorStop(0.7, '#3a7a8f');
+            gradient.addColorStop(1, '#2a5a6f');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+            
+            // 海底沙地
+            ctx.fillStyle = '#c4b896';
+            ctx.fillRect(0, GAME_HEIGHT - 25, GAME_WIDTH, 25);
+            ctx.fillStyle = '#a89876';
+            for (let i = 0; i < GAME_WIDTH; i += 16) {
+                ctx.fillRect(i, GAME_HEIGHT - 25, 8, 6);
+            }
+            // 沙地装饰
+            ctx.fillStyle = '#8a7856';
+            for (let i = 8; i < GAME_WIDTH; i += 32) {
+                ctx.fillRect(i, GAME_HEIGHT - 15, 4, 4);
+            }
+        }
+        
+        // 游戏循环
+        function gameLoop() {
+            if (gameState !== 'playing') return;
+            
+            ctx.clearRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+            drawBackground();
+            
+            // 更新距离
+            distance += GAME_SPEED / 10;
+            distanceDisplay.textContent = String(Math.floor(distance)).padStart(3, '0');
+            
+            // 初始化气泡和鱼
+            if (bubbles.length === 0) {
+                for (let i = 0; i < 8; i++) bubbles.push(new Bubble());
+            }
+            if (fishes.length === 0) {
+                for (let i = 0; i < 4; i++) fishes.push(new Fish());
+            }
+            
+            // 绘制气泡（背景层）
+            bubbles.forEach(b => { b.update(); b.draw(); });
+            
+            // 绘制尾迹气泡
+            trailBubbles = trailBubbles.filter(tb => tb.life > 0);
+            trailBubbles.forEach(tb => { tb.update(); tb.draw(); });
+            
+            // 绘制鱼
+            fishes.forEach(f => { f.update(); f.draw(); });
+            
+            // 生成障碍物
+            spawnTimer++;
+            if (spawnTimer >= spawnInterval) {
+                obstacles.push(new Obstacle());
+                spawnTimer = 0;
+                spawnInterval = Math.max(SPAWN_MIN, spawnInterval - 2);
+                currentGap = Math.max(GAP_MIN, currentGap - 0.5);
+            }
+            
+            // 更新和绘制障碍物
+            obstacles = obstacles.filter(o => o.x + o.width > 0);
+            obstacles.forEach(o => {
+                o.update();
+                o.draw();
+                if (o.checkCollision(player)) gameOver();
+            });
+            
+            // 更新和绘制玩家
+            player.update();
+            player.draw();
+            
+            requestAnimationFrame(gameLoop);
+        }
+        
+        // 开始游戏
+        function startGame() {
+            gameState = 'playing';
+            startScreen.style.display = 'none';
+            gameOverModal.classList.remove('show');
+            distanceDisplay.classList.add('show');
+            
+            distance = 0;
+            spawnTimer = 0;
+            spawnInterval = 200;
+            currentGap = GAP_INITIAL;
+            obstacles = [];
+            bubbles = [];
+            fishes = [];
+            trailBubbles = [];
+            for (let i = 0; i < 8; i++) bubbles.push(new Bubble());
+            for (let i = 0; i < 4; i++) fishes.push(new Fish());
+            player.reset();
+            
+            gameLoop();
+        }
+        
+        // 游戏结束
+        function gameOver() {
+            gameState = 'gameover';
+            distanceDisplay.classList.remove('show');
+            
+            const finalDistance = Math.floor(distance);
+            finalScoreEl.textContent = String(finalDistance).padStart(3, '0');
+            
+            if (finalDistance > bestDistance) {
+                bestDistance = finalDistance;
+                localStorage.setItem('oceanJump_best', bestDistance);
+            }
+            bestScoreEl.textContent = '最佳: ' + String(bestDistance).padStart(3, '0');
+            
+            gameOverModal.classList.add('show');
+        }
+        
+        // 输入处理
+        function handleInput(e) {
+            if (e.type === 'keydown' && e.code !== 'Space') return;
+            if (e.type === 'keydown') e.preventDefault();
+            
+            if (gameState === 'playing') player.jump();
+        }
+        
+        // 事件监听
+        document.getElementById('startBtn').addEventListener('click', startGame);
+        document.getElementById('restartBtn').addEventListener('click', startGame);
+        
+        window.addEventListener('keydown', handleInput);
+        canvas.addEventListener('click', handleInput);
+        canvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            handleInput(e);
+        });
+        
+        // 初始绘制背景
+        drawBackground();
+    </script>
+</body>
+</html>
